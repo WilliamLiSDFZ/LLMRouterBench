@@ -28,10 +28,10 @@ def predict(x_train, y_train, train_datasets, x_eval, seed):
     yield "mlp64", mlp.predict(x_train, y_train, x_eval, seed)
 
 
-def run_seed(data_dir, output_dir, seed, stage, *, routers=None):
+def run_seed(data_dir, output_dir, seed, stage, *, routers=None, vectors=None):
     folder = data_dir / str(seed)
     with np.load(data_dir / "queries.npz") as data, np.load(folder / "split.npz") as split:
-        x, models = data["x"], data["models"]
+        models = data["models"]
         train, target = split["train"], split[stage]
         y_train = np.load(folder / "train_scores.npy")
         if stage == "test":
@@ -43,6 +43,13 @@ def run_seed(data_dir, output_dir, seed, stage, *, routers=None):
         datasets = data["dataset"][target]
         indexes = data["index"][target]
         source_splits = data["split"][target]
+        if vectors is None:
+            x = data["x"]
+            fit, query = x[train], x[target]
+        else:
+            # Every encoder must use the same sorted development rows and test IDs.
+            fit = {key: x[train] for key, x in vectors.items()}
+            query = {key: x[target] for key, x in vectors.items()}
 
     print(f"\nseed={seed}  train={len(train)}  {stage}={len(target)}", flush=True)
     out = output_dir / str(seed) / stage
@@ -51,7 +58,7 @@ def run_seed(data_dir, output_dir, seed, stage, *, routers=None):
     held_out = np.load(folder / f"{stage}_scores.npy")
     predict_all = routers or predict
     with threadpool_limits(limits=1):
-        for name, choices in predict_all(x[train], y_train, train_datasets, x[target], seed):
+        for name, choices in predict_all(fit, y_train, train_datasets, query, seed):
             result = evaluate(choices, held_out, datasets)
             metrics.append({"method": name, **result})
             print(f"  {name:22s} AvgAcc {result['avg_acc']:8.3%}", flush=True)

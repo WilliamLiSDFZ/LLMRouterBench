@@ -20,6 +20,64 @@ python -m pip install -r agent_experiments/requirements.txt
 python -c 'from sentence_transformers import SentenceTransformer; from agent_experiments.build_embeddings import ENCODER, REVISION; SentenceTransformer(ENCODER, revision=REVISION, device="cpu")'
 ```
 
+## Phase 1A · validation with upstream methods
+
+Run from the repository root after preparation. Both profiles use the existing
+inner splits. This step uses validation only. No agent generation or paid
+embedding API is involved.
+
+```bash
+# Paper-oriented inputs. First use downloads the public weights if missing.
+.venv/bin/python -m agent_experiments.run_phase1a --profile paper --all-seeds
+
+# Matched MiniLM comparison. Replace RUN with a ten-attempt No-KB directory.
+.venv/bin/python -m agent_experiments.run_phase1a --profile minilm --all-seeds \
+    --agent-run agent_experiments/runs/agent/RUN
+```
+
+Use `--seed 42` in place of `--all-seeds` for one split. With no seed switch,
+only seed 42 runs. Add `--methods embedllm uniroute` to run without loading
+Qwen. The shared MiniLM profile accepts validation predictions from the earlier
+No-KB run and rechecks row IDs and scores. The paper profile uses different
+features, so compare each method with KMeans64 and MLP64 on its own inputs.
+Cross-encoder differences include the representation and potentially the text.
+
+| Method | Paper profile | Validation candidates in priority order |
+|---|---|---|
+| [CASCAL-GT Top-1](https://github.com/tianyiniu/RoutingGenData/tree/646eea5a466c300c9fe524f52758007a12eb10a3/code/CASCAL) | [Qwen3-Embedding-8B](https://huggingface.co/Qwen/Qwen3-Embedding-8B), 4,096 dimensions, original question plus two newlines | merge distance 0.15, 0.10, 0.20 |
+| [EmbedLLM TextMF](https://github.com/richardzhuang0412/EmbedLLM/blob/9b276305af1342188c2fc066e41d5dc8bdfea895/algorithm/mf.py) | [all-mpnet-base-v2](https://huggingface.co/sentence-transformers/all-mpnet-base-v2), 768 dimensions, full prompt with the encoder's default truncation | latent dimension 232, 128, 512 |
+| [UniRoute linear LearnedMap §5.2](https://proceedings.iclr.cc/paper_files/paper/2026/file/113ae3a9762ca2168f860a8501d6ae25-Paper-Conference.pdf#page=7) | Gecko 1B via `--gecko PATH` if available, otherwise MPNet as an explicit substitute | K = 8, 16, 32, 64 |
+
+The Gecko input must be an NPZ with a finite `x` of shape (N, 768) and
+`dataset`, `split`, `index` identical to the ordered arrays in `data/queries.npz`.
+The runner checks the IDs but cannot establish the provenance of supplied vectors.
+
+The code caches upstream Python files by pinned commit in
+`data/phase1a/upstream/` and checks their SHA-256 before loading selected
+definitions. CASCAL calls the authors' training and inference functions using
+in-memory tables and the supervised GT variant. Only training group IDs are
+used. The inference code combines three nearest clusters and returns one model.
+EmbedLLM calls the authors' TextMF and train functions with 50 epochs, fixed
+initialization 42, 2,048 pairs in question order, Adam at 0.0001, weight decay
+0.00001 and noise 0.05. The per-epoch test callback is disabled and the last
+epoch is evaluated with noise off. UniRoute keeps the previous linear objective.
+L-BFGS-B must report success with a finite objective and maximum absolute
+gradient at most 1e-5. Reaching the iteration limit fails the run.
+
+Encoding runs locally on CUDA, MPS or CPU, in that preference order. Override
+with `--device cpu` if needed. Qwen uses BF16 weights (about 15.1 GB), left
+padding and normalized last-token vectors. The default `--qwen-batch-size 1`
+limits peak memory. Each completed block of 128 distinct inputs is cached under
+`data/phase1a/`. Repeating the command with the same device reuses these blocks.
+Raw questions are taken from `origin_query` in the release and can omit context
+from the formatted prompt. No query text is sent to an external service.
+
+Results are under `runs/phase1a/<timestamp>/`. The summary records each method's
+encoder, per-split winners, individual scores and solver diagnostics. Each
+`<seed>/validation/` contains metrics and decision CSVs. The best paper excludes
+baselines and No-KB. Ties keep the first candidate. Pass this run directory
+to `run_test` after freezing the choices.
+
 ## Paper Oracle on macOS
 
 Run from the repository root after preparation. No model service, network,
@@ -142,31 +200,43 @@ separately and leaves the agent score empty.
 
 ## Final test
 
-After freezing all methods and parameters, compare the validation winners
-on macOS. Replace `<timestamp>` with the Paper Oracle run directory name.
+Pass one validation directory per invocation. The runner detects its format.
+Replace the uppercase run names with the corresponding directory names.
 
 ```bash
+# Phase 1A with the paired MiniLM agent
 .venv/bin/python -m agent_experiments.run_test --all-seeds \
-    --paper-run agent_experiments/runs/paper_oracle/<timestamp>
+    --paper-run agent_experiments/runs/phase1a/MINILM_RUN
+
+# Phase 1A with paper encoders and an optional MiniLM reference
+.venv/bin/python -m agent_experiments.run_test --all-seeds \
+    --paper-run agent_experiments/runs/phase1a/PAPER_RUN \
+    --agent-run agent_experiments/runs/agent/AGENT_RUN
+
+# Original Paper Oracle
+.venv/bin/python -m agent_experiments.run_test --all-seeds \
+    --paper-run agent_experiments/runs/paper_oracle/ORIGINAL_RUN
 ```
 
-The paper summary identifies the paired No-KB run. If it was unpaired, add
-`--agent-run agent_experiments/runs/agent/<timestamp>`. For a single split,
-replace `--all-seeds` with `--seed 42`. Both commands evaluate held-out data.
-No LLM service is used.
+For one split replace `--all-seeds` with `--seed 42`. The runner automatically
+uses the paired agent when available. Unpaired Phase 1A runs can omit
+`--agent-run` to skip No-KB. The original runner requires an agent. Agent
+snapshots and original paper sources run in the macOS sandbox without LLM calls.
 
-Each split refits Best Single, KMeans, MLP, the winning No-KB node and one
-validation-selected configuration per paper. Keep the paper implementations
-unchanged. The paper run stores source for its overall winner and configuration
-names for the other two. The runner checks the winning snapshots before scoring
-and executes the agent and paper methods in the same sandbox as validation.
-Paper Oracle reuses the predictions of the overall validation winner.
+Each split refits the validation-selected configuration of each paper and
+the selected agent node (if present) on train + validation. Paper Oracle
+reuses the overall validation winner's predictions even if it loses on test.
+The runner also scores Best Single and one KMeans64 and MLP64 per paper
+encoder. Phase 1A reuses its validation adapters, verifies upstream commits
+and encoder metadata, and requires the original Qwen/MPNet cache. Keep the
+local adapters and prepared splits unchanged. No-KB always uses MiniLM.
+The paper profile's difference from No-KB is a cross-encoder comparison.
 
 `agent_experiments/runs/test/<run>/summary.json` includes the frozen choices,
-scores, paired differences by dataset and split, and aggregate statistics.
-Positive differences favor Paper Oracle over No-KB. Files use fractions and
+scores, aggregate statistics and, when paired, differences by dataset and
+split. Positive differences favor Paper Oracle over No-KB. Files use fractions and
 the console reports differences in percentage points. See `<seed>/test/metrics.csv`
-and the eight prediction CSVs for details.
+and the individual prediction CSVs for details.
 
 To evaluate just the original seven fixed baselines, run
 
