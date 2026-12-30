@@ -28,7 +28,7 @@ def predict(x_train, y_train, train_datasets, x_eval, seed):
     yield "mlp64", mlp.predict(x_train, y_train, x_eval, seed)
 
 
-def run_seed(data_dir, output_dir, seed, stage):
+def run_seed(data_dir, output_dir, seed, stage, *, routers=None):
     folder = data_dir / str(seed)
     with np.load(data_dir / "queries.npz") as data, np.load(folder / "split.npz") as split:
         x, models = data["x"], data["models"]
@@ -49,8 +49,9 @@ def run_seed(data_dir, output_dir, seed, stage):
     out.mkdir(parents=True)
     metrics = []
     held_out = np.load(folder / f"{stage}_scores.npy")
+    predict_all = routers or predict
     with threadpool_limits(limits=1):
-        for name, choices in predict(x[train], y_train, train_datasets, x[target], seed):
+        for name, choices in predict_all(x[train], y_train, train_datasets, x[target], seed):
             result = evaluate(choices, held_out, datasets)
             metrics.append({"method": name, **result})
             print(f"  {name:22s} AvgAcc {result['avg_acc']:8.3%}", flush=True)

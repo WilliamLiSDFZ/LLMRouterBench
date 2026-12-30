@@ -20,6 +20,49 @@ python -m pip install -r agent_experiments/requirements.txt
 python -c 'from sentence_transformers import SentenceTransformer; from agent_experiments.build_embeddings import ENCODER, REVISION; SentenceTransformer(ENCODER, revision=REVISION, device="cpu")'
 ```
 
+## Paper Oracle on macOS
+
+Run from the repository root after preparation. No model service, network,
+GPU, or new embeddings are required. These commands use validation only.
+
+```bash
+.venv/bin/python -m agent_experiments.run_paper_oracle --seed 42
+.venv/bin/python -m agent_experiments.run_paper_oracle --all-seeds
+```
+
+To include paired differences, append `--agent-run agent_experiments/runs/agent/<timestamp>`
+with the directory from a ten-attempt No-KB experiment. The runner checks
+the winning node's row identifiers and recomputes its score. It never
+executes the agent's saved source. Positive deltas favor the paper method.
+
+Each seed uses the same five-input macOS worker as No-KB, including its
+60-second timeout, single-thread settings and sampled 2 GiB RSS ceiling.
+Each candidate fits only the training split. The evaluator receives the
+validation labels. Ties keep the first configuration listed below.
+
+| Local adaptation | Candidate grid | Control after selection |
+| --- | --- | --- |
+| [CASCAL-GT Top-1](https://aclanthology.org/2026.acl-long.1498.pdf#page=4) | Cosine merge threshold 0.10, 0.15, 0.20 | Seed clusters with all queries per group |
+| [UniRoute LearnedMap](https://proceedings.iclr.cc/paper_files/paper/2026/file/113ae3a9762ca2168f860a8501d6ae25-Paper-Conference.pdf#page=7) | 8, 16, 32, 64 clusters | Hard assignment with the selected K |
+| [EmbedLLM](https://proceedings.iclr.cc/paper_files/paper/2025/file/bf5e4b85d203481d6e37bd32d9600162-Paper-Conference.pdf#page=5) | 8, 16, 32 latent dimensions | Independent logistic regression |
+
+These are constrained adaptations for the fixed, accuracy-only, 20-model
+pool with frozen MiniLM embeddings. CASCAL uses anonymous training groups
+as tasks and infers the task from the nearest training question. UniRoute
+estimates per-cluster success rates on training rows, then fits the softmax
+assignment by binary log loss with L-BFGS-B (80 iterations, L2 1e-4).
+EmbedLLM uses a question projection, model vectors and a shared binary
+decoder trained with NumPy Adam for 30 epochs (128 queries per batch,
+learning rate 0.003, training-only Gaussian noise SD 0.01).
+All hyperparameters outside the grid are fixed. No test-based epoch selection.
+
+Each run writes `runs/paper_oracle/<timestamp>/summary.json` under
+`agent_experiments/`. Each `<seed>/validation/` contains `metrics.csv`
+for ten candidates, the selected `best_solution.py`, one predictions CSV
+per configuration, and `ablations.csv` for three excluded controls. Scores
+and deltas in files are fractions. The console reports differences in
+percentage points. Each seed picks its own best validation configuration.
+
 ## No-KB agent on macOS
 
 Use the same prepared data as the baselines. Start CLIProxy and set
@@ -54,7 +97,7 @@ If every attempt fails, the summary records the train-best single score
 separately and leaves the agent score empty.
 
 ```bash
-.venv/bin/python -m unittest agent_experiments.test_phase1 agent_experiments.test_agent -v
+.venv/bin/python -m unittest discover -s agent_experiments/tests -v
 ```
 
 ## Layout
@@ -99,13 +142,39 @@ separately and leaves the agent score empty.
 
 ## Final test
 
-Only after freezing all methods and parameters, optionally run
+After freezing all methods and parameters, compare the validation winners
+on macOS. Replace `<timestamp>` with the Paper Oracle run directory name.
+
+```bash
+.venv/bin/python -m agent_experiments.run_test --all-seeds \
+    --paper-run agent_experiments/runs/paper_oracle/<timestamp>
+```
+
+The paper summary identifies the paired No-KB run. If it was unpaired, add
+`--agent-run agent_experiments/runs/agent/<timestamp>`. For a single split,
+replace `--all-seeds` with `--seed 42`. Both commands evaluate held-out data.
+No LLM service is used.
+
+Each split refits Best Single, KMeans, MLP, the winning No-KB node and one
+validation-selected configuration per paper. Keep the paper implementations
+unchanged. The paper run stores source for its overall winner and configuration
+names for the other two. The runner checks the winning snapshots before scoring
+and executes the agent and paper methods in the same sandbox as validation.
+Paper Oracle reuses the predictions of the overall validation winner.
+
+`agent_experiments/runs/test/<run>/summary.json` includes the frozen choices,
+scores, paired differences by dataset and split, and aggregate statistics.
+Positive differences favor Paper Oracle over No-KB. Files use fractions and
+the console reports differences in percentage points. See `<seed>/test/metrics.csv`
+and the eight prediction CSVs for details.
+
+To evaluate just the original seven fixed baselines, run
 
 ```bash
 "$PY" -m agent_experiments.run_baselines --all-seeds --test
 ```
 
-This refits each fixed policy on the full outer 70% before scoring the held-out
+Both runners refit each policy on the full outer 70% before scoring the held-out
 30%. Keep validation and test numbers separate. The five random splits overlap.
 Their sample SD describes split variability. For external comparison see
 [Table 6](https://aclanthology.org/2026.findings-acl.1881.pdf#page=7) for
@@ -125,5 +194,5 @@ Each directory contains `metrics.csv` (fractions in [0,1]) and one decisions CSV
 per method with the original row keys and selected model name.
 
 ```bash
-"$PY" -m unittest agent_experiments.test_phase1 -v
+"$PY" -m unittest discover -s agent_experiments/tests -v
 ```

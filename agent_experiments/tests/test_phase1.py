@@ -12,10 +12,10 @@ from unittest.mock import patch
 import numpy as np
 import yaml
 
-from .evaluator import evaluate
-from .paper_methods import avengers
-from .prepare_data import SEEDS, prepare, read_track, split_rows
-from .run_baselines import run_seed
+from agent_experiments.evaluator import evaluate
+from agent_experiments.paper_methods import avengers
+from agent_experiments.prepare_data import SEEDS, prepare, read_track, split_rows
+from agent_experiments.run_baselines import run_seed
 
 
 class PhaseOneTests(unittest.TestCase):

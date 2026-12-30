@@ -13,8 +13,8 @@ from unittest.mock import patch
 
 import numpy as np
 
-from . import run_experiment as run
-from .executor import execute
+from agent_experiments import run_experiment as run
+from agent_experiments.executor import execute
 
 
 class AgentTests(unittest.TestCase):
